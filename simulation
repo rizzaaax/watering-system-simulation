@@ -1,0 +1,163 @@
+/***********************************************************************
+ *                        КАФЕДРА № 304, 1 КУРС                        *
+ *---------------------------------------------------------------------*
+ * Project Type : Console Application (C++17)                          *
+ * Project Name : WateringSystemSimulation                             *
+ * File Name    : src/simulation.cpp                                   *
+ * Language     : C++                                                  *
+ * Variant      : № 5 — Исследование расхода воды при автоматическом   *
+ *                поливе растений                                      *
+ ***********************************************************************/
+
+#include "simulation.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+
+int clampHumidity(int value) {
+    if (value < MIN_HUMIDITY) {
+        return MIN_HUMIDITY;
+    }
+    if (value > MAX_HUMIDITY) {
+        return MAX_HUMIDITY;
+    }
+    return value;
+}
+
+bool simulateDay(int& humidity, int threshold, bool isRain, int sensorError, bool& watered) {
+    // 1. Осадки в начале дня
+    if (isRain) {
+        humidity = clampHumidity(humidity + RAIN_GAIN);
+    }
+
+    // 2. Испарение влаги
+    humidity = clampHumidity(humidity - EVAPORATION_LOSS);
+
+    // 3. Измерение влажности датчиком с погрешностью [-5, +5]
+    int measured = humidity + sensorError;
+
+    // 4. Принятие решения о поливе
+    watered = false;
+    if (measured < threshold) {
+        humidity = clampHumidity(humidity + WATERING_GAIN);
+        watered = true;
+    }
+
+    // 5. Проверка условия сухого дня в конце суток
+    return (humidity < DRY_THRESHOLD);
+}
+
+YearResult runYearExperiment(int threshold, double rainProb, std::mt19937& rng) {
+    std::uniform_real_distribution<double> rainDist(0.0, 1.0);
+    std::uniform_int_distribution<int> errorDist(SENSOR_ERROR_MIN, SENSOR_ERROR_MAX);
+
+    int humidity = INITIAL_HUMIDITY;
+    YearResult res{};
+    res.minHumidity = INITIAL_HUMIDITY;
+
+    for (int day = 1; day <= DAYS_IN_YEAR; ++day) {
+        bool isRain = (rainDist(rng) < rainProb);
+        int sensorError = errorDist(rng);
+        bool watered = false;
+
+        bool isDry = simulateDay(humidity, threshold, isRain, sensorError, watered);
+
+        if (watered) {
+            ++res.waterings;
+            res.waterLiters += WATER_PER_IRRIGATION;
+        }
+        if (isDry) {
+            ++res.dryDays;
+        }
+        if (humidity < 30) {
+            ++res.nearDryDays;
+        }
+        if (humidity < res.minHumidity) {
+            res.minHumidity = humidity;
+        }
+    }
+
+    return res;
+}
+
+SeriesResult runMonteCarloSeries(int threshold, double rainProb, int numExperiments, unsigned int seed) {
+    std::mt19937 rng(seed);
+
+    double sumWater = 0.0;
+    double sumWaterSq = 0.0;
+    double sumWaterings = 0.0;
+    double sumDryDays = 0.0;
+    double sumMinHumidity = 0.0;
+    double sumNearDry = 0.0;
+
+    for (int exp = 0; exp < numExperiments; ++exp) {
+        YearResult yr = runYearExperiment(threshold, rainProb, rng);
+        sumWater += yr.waterLiters;
+        sumWaterSq += static_cast<double>(yr.waterLiters) * yr.waterLiters;
+        sumWaterings += yr.waterings;
+        sumDryDays += yr.dryDays;
+        sumMinHumidity += yr.minHumidity;
+        sumNearDry += yr.nearDryDays;
+    }
+
+    SeriesResult sr{};
+    sr.threshold = threshold;
+    sr.rainProb = rainProb;
+    sr.avgWaterLiters = sumWater / numExperiments;
+    sr.avgWaterings = sumWaterings / numExperiments;
+    sr.avgDryDays = sumDryDays / numExperiments;
+    sr.avgMinHumidity = sumMinHumidity / numExperiments;
+    sr.avgNearDryDays = sumNearDry / numExperiments;
+
+    double variance = (sumWaterSq / numExperiments) - (sr.avgWaterLiters * sr.avgWaterLiters);
+    sr.stdWaterLiters = (variance > 0.0) ? std::sqrt(variance) : 0.0;
+
+    return sr;
+}
+
+void runVerificationExample() {
+    const int testThreshold = 30;
+    const std::vector<bool> weather = {false, false, false, false, true, false, false};
+
+    int humidity = INITIAL_HUMIDITY;
+    int totalWaterings = 0;
+    int totalWater = 0;
+    int totalDryDays = 0;
+
+    std::cout << "=== КОНТРОЛЬНЫЙ ПРИМЕР (7 дней, порог = 30%, погрешность = 0) ===\n";
+    std::cout << "День | Нач.вл.(%) | Дождь | После исп.(%) | Полив | Кон.вл.(%) | Сухой(<25%)\n";
+    std::cout << std::string(76, '-') << "\n";
+
+    for (size_t i = 0; i < weather.size(); ++i) {
+        int startH = humidity;
+        int afterRain = weather[i] ? clampHumidity(startH + RAIN_GAIN) : startH;
+        int afterEvap = clampHumidity(afterRain - EVAPORATION_LOSS);
+
+        bool watered = false;
+        bool isDry = simulateDay(humidity, testThreshold, weather[i], 0, watered);
+
+        if (watered) {
+            ++totalWaterings;
+            totalWater += WATER_PER_IRRIGATION;
+        }
+        if (isDry) {
+            ++totalDryDays;
+        }
+
+        std::cout << std::right
+                  << std::setw(4) << (i + 1) << " | "
+                  << std::setw(10) << startH << " | "
+                  << (weather[i] ? "   Да" : "  Нет") << " | "
+                  << std::setw(13) << afterEvap << " | "
+                  << (watered ? "   Да" : "  Нет") << " | "
+                  << std::setw(10) << humidity << " | "
+                  << (isDry ? "         Да" : "        Нет") << "\n";
+    }
+
+    std::cout << std::string(76, '-') << "\n";
+    std::cout << "Итого за 7 дней: поливов = " << totalWaterings
+              << ", расход воды = " << totalWater << " л"
+              << ", сухих дней = " << totalDryDays << "\n\n";
+}
